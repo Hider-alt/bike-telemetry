@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bike Telemetry - Dashboard</title>
+
+  <!-- Tailwind CSS v4 (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+
+  <!-- MapLibre GL JS CSS -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
+
+  <!-- Minimal dark theme styles -->
+  <link rel="stylesheet" href="css/styles.css" />
+
+  <style type="text/tailwindcss">
+    @theme {
+      --color-bg: #0f1012;
+      --color-surface: #15171a;
+      --color-surface-alt: #1b1e23;
+      --color-surface-hover: #22262c;
+      --color-border: #262a31;
+      --color-border-strong: #39404b;
+      --color-text: #e8eaed;
+      --color-text-secondary: #a1a8b3;
+      --color-text-muted: #6f7682;
+      --color-accent: #5b9bd5;
+    }
+  </style>
+</head>
+<body class="bg-bg text-text text-[13px] leading-snug">
+  <div id="app" v-cloak class="min-h-screen flex flex-col">
+
+    <input
+      ref="fileInput"
+      type="file"
+      accept=".csv,text/csv"
+      class="hidden"
+      @change="onFileInputChange"
+    />
+
+    <replay-header
+      :selected-filename="selectedFilename"
+      :has-session="hasSession"
+      :loading-session="loadingSession"
+      :session-stats="sessionStats"
+      :row-count="rowCount"
+      :active-index="activeIndex"
+      :active-row="activeRow"
+      :is-playing="isPlaying"
+      :playback-speed="playbackSpeed"
+      :replay-speeds="replaySpeeds"
+      :is-zoomed="isZoomed"
+      @request-upload="openFilePicker"
+      @toggle-play="togglePlay"
+      @scrub="onScrub"
+      @update:playback-speed="setPlaybackSpeed"
+      @reset-zoom="resetChartZoom"
+    ></replay-header>
+
+    <main class="flex-1 p-3 space-y-3">
+
+        <state-banner v-if="loadingSession" tone="loading">
+          Caricamento e parsing di <span class="mono-num text-text">{{ selectedFilename }}</span>...
+        </state-banner>
+
+        <state-banner
+          v-else-if="sessionError"
+          tone="error"
+          title="Impossibile caricare la sessione"
+          :message="sessionError"
+        ></state-banner>
+
+        <state-banner v-else-if="!hasSession" tone="empty" title="Nessun file caricato">
+          <div class="space-y-3">
+            <div>
+              Carica un file <code class="mono-num text-text-secondary">.csv</code> per visualizzare la telemetria
+            </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-border-strong bg-surface-alt hover:bg-surface-hover text-text text-[12px] font-medium transition-colors"
+              @click="openFilePicker"
+            >
+              Carica file CSV
+            </button>
+          </div>
+        </state-banner>
+
+        <template v-else>
+
+          <telemetry-map-panel
+            :stats="sessionStats"
+            :active-row="activeRow"
+            :basemaps="basemaps"
+            :active-basemap="activeBasemap"
+            :route-color-options="routeColorOptions"
+            :route-color-metric="routeColorMetric"
+            :route-legend="routeLegend"
+            @mount-map="onMountMap"
+            @unmount-map="onUnmountMap"
+            @resize-map="onResizeMap"
+            @update:active-basemap="setBasemap"
+            @update:route-color-metric="routeColorMetric = $event"
+            @fit-route="fitMapToRoute"
+          ></telemetry-map-panel>
+
+          <section class="grid grid-cols-1 xl:grid-cols-2 gap-3" aria-label="Grafici telemetria">
+            <template v-for="chart in mainCharts" :key="chart.id">
+              <imu-attitude-card
+                v-if="chart.id === 'attitude'"
+                :chart-id="chart.id"
+                :title="chart.title"
+                :unit="chart.unit"
+                :active-row="activeRow"
+                :offset-mode="imuOffsetMode"
+                :session-version="sessionVersion"
+                :get-session="getSession"
+                @update:offset-mode="imuOffsetMode = $event"
+                @mount-chart="onMountChart"
+                @unmount-chart="onUnmountChart"
+              ></imu-attitude-card>
+
+              <accel-card
+                v-else-if="chart.id === 'accel'"
+                :chart-id="chart.id"
+                :title="chart.title"
+                :active-row="activeRow"
+                :active-index="activeIndex"
+                :unit="accelUnit"
+                :smooth-window="accelSmooth"
+                :show-vertical="accelShowVertical"
+                :session-version="sessionVersion"
+                :get-session="getSession"
+                @update:unit="accelUnit = $event"
+                @update:smooth-window="accelSmooth = $event"
+                @update:show-vertical="accelShowVertical = $event"
+                @mount-chart="onMountChart"
+                @unmount-chart="onUnmountChart"
+              ></accel-card>
+
+              <chart-card
+                v-else
+                :chart-id="chart.id"
+                :title="chart.title"
+                :unit="chart.unit"
+                :size="chart.size"
+                :badge="getChartBadge(chart)"
+                :unavailable="isChartUnavailable(chart)"
+                :unavailable-text="chart.unavailableText || 'Dati assenti'"
+                :readouts="getChartReadouts(chart)"
+                @mount-chart="onMountChart"
+                @unmount-chart="onUnmountChart"
+              ></chart-card>
+            </template>
+          </section>
+
+          <diagnostics-panel
+            :open="diagnosticsOpen"
+            :charts="diagnosticCharts"
+            :active-row="activeRow"
+            :stats="sessionStats"
+            :raw-window-rows="rawWindowRows"
+            :row-count="rowCount"
+            :raw-window-start="rawWindowStart"
+            :raw-window-end="rawWindowEnd"
+            :active-index="activeIndex"
+            @toggle="toggleDiagnostics"
+            @mount-chart="onMountChart"
+            @unmount-chart="onUnmountChart"
+            @select-index="selectIndex"
+            @jump="tableJump"
+          ></diagnostics-panel>
+
+        </template>
+    </main>
+  </div>
+
+  <!-- Libraries via CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
+
+  <!-- Root application entry (ES modules; no bundler required; requires HTTP) -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
